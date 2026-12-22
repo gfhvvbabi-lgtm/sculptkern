@@ -20,9 +20,29 @@ jobs:
           protected:
               static void _bind_methods() {
                   ClassDB::bind_method(D_METHOD("hallo"), &SculptKernel::hallo);
+                  ClassDB::bind_method(D_METHOD("normals", "points", "indices"), &SculptKernel::normals);
               }
           public:
               String hallo() const { return "Hallo vanuit C++!"; }
+              PackedVector3Array normals(const PackedVector3Array &points, const PackedInt32Array &indices) const {
+                  PackedVector3Array out;
+                  out.resize(points.size());
+                  out.fill(Vector3());
+                  const Vector3 *p = points.ptr();
+                  const int32_t *id = indices.ptr();
+                  Vector3 *n = out.ptrw();
+                  for (int64_t f = 0; f + 2 < indices.size(); f += 3) {
+                      int32_t a = id[f], b = id[f + 1], c = id[f + 2];
+                      Vector3 face = (p[c] - p[a]).cross(p[b] - p[a]);
+                      n[a] += face;
+                      n[b] += face;
+                      n[c] += face;
+                  }
+                  for (int64_t i = 0; i < out.size(); i++) {
+                      n[i] = n[i].normalized();
+                  }
+                  return out;
+              }
           };
 
           void start(ModuleInitializationLevel level) {
@@ -57,14 +77,48 @@ jobs:
           cat > out/addons/sculptkern/test.gd <<'EOF'
           extends Control
 
+          func normals(p: PackedVector3Array, id: PackedInt32Array) -> PackedVector3Array:
+              var n := PackedVector3Array()
+              n.resize(p.size())
+              for f in range(0, id.size(), 3):
+                  var a := id[f]
+                  var b := id[f + 1]
+                  var c := id[f + 2]
+                  var face := (p[c] - p[a]).cross(p[b] - p[a])
+                  n[a] += face
+                  n[b] += face
+                  n[c] += face
+              for i in n.size():
+                  n[i] = n[i].normalized()
+              return n
+
           func _ready() -> void:
               var label := Label.new()
-              label.add_theme_font_size_override("font_size", 48)
-              if ClassDB.class_exists("SculptKernel"):
-                  label.text = ClassDB.instantiate("SculptKernel").hallo()
-              else:
-                  label.text = "C++ is niet geladen"
+              label.add_theme_font_size_override("font_size", 40)
               add_child(label)
+              if not ClassDB.class_exists("SculptKernel"):
+                  label.text = "C++ is niet geladen"
+                  return
+              var kernel: Object = ClassDB.instantiate("SculptKernel")
+              var side := 320
+              var p := PackedVector3Array()
+              var id := PackedInt32Array()
+              for y in side:
+                  for x in side:
+                      p.append(Vector3(x, sin(x * 0.1) * cos(y * 0.1) * 4.0, y))
+                      if x < side - 1 and y < side - 1:
+                          var i := y * side + x
+                          id.append_array([i, i + 1, i + side, i + 1, i + side + 1, i + side])
+              var start := Time.get_ticks_usec()
+              var slow := normals(p, id)
+              var middle := Time.get_ticks_usec()
+              var fast: PackedVector3Array = kernel.normals(p, id)
+              var stop := Time.get_ticks_usec()
+              var same := fast.size() == slow.size()
+              for i in (slow.size() if same else 0):
+                  if not slow[i].is_equal_approx(fast[i]):
+                      same = false
+              label.text = "%d punten\nGDScript: %.1f ms\nC++: %.1f ms\nZelfde uitkomst: %s" % [p.size(), (middle - start) / 1000.0, (stop - middle) / 1000.0, "ja" if same else "nee"]
           EOF
           cat > out/addons/sculptkern/test.tscn <<'EOF'
           [gd_scene load_steps=2 format=3]
