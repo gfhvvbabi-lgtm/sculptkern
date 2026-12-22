@@ -1,0 +1,91 @@
+name: Bouw C++ voor Android
+on: [push, workflow_dispatch]
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maak de broncode
+        run: |
+          mkdir -p src out/addons/sculptkern
+          cat > src/kern.cpp <<'EOF'
+          #include <gdextension_interface.h>
+          #include <godot_cpp/classes/ref_counted.hpp>
+          #include <godot_cpp/core/class_db.hpp>
+          #include <godot_cpp/godot.hpp>
+
+          using namespace godot;
+
+          class SculptKernel : public RefCounted {
+              GDCLASS(SculptKernel, RefCounted)
+          protected:
+              static void _bind_methods() {
+                  ClassDB::bind_method(D_METHOD("hallo"), &SculptKernel::hallo);
+              }
+          public:
+              String hallo() const { return "Hallo vanuit C++!"; }
+          };
+
+          void start(ModuleInitializationLevel level) {
+              if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+                  GDREGISTER_CLASS(SculptKernel);
+              }
+          }
+          void stop(ModuleInitializationLevel level) {}
+
+          extern "C" GDExtensionBool GDE_EXPORT sculpt_init(GDExtensionInterfaceGetProcAddress address, GDExtensionClassLibraryPtr library, GDExtensionInitialization *init) {
+              GDExtensionBinding::InitObject object(address, library, init);
+              object.register_initializer(start);
+              object.register_terminator(stop);
+              object.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);
+              return object.init();
+          }
+          EOF
+          cat > SConstruct <<'EOF'
+          env = SConscript("godot-cpp/SConstruct")
+          name = "out/addons/sculptkern/libsculpt" + env["suffix"] + env["SHLIBSUFFIX"]
+          Default(env.SharedLibrary(name, Glob("src/*.cpp")))
+          EOF
+          cat > out/addons/sculptkern/sculptkern.gdextension <<'EOF'
+          [configuration]
+          entry_symbol = "sculpt_init"
+          compatibility_minimum = "4.7"
+
+          [libraries]
+          android.debug.arm64 = "res://addons/sculptkern/libsculpt.android.template_debug.arm64.so"
+          android.release.arm64 = "res://addons/sculptkern/libsculpt.android.template_release.arm64.so"
+          EOF
+          cat > out/addons/sculptkern/test.gd <<'EOF'
+          extends Control
+
+          func _ready() -> void:
+              var label := Label.new()
+              label.add_theme_font_size_override("font_size", 48)
+              if ClassDB.class_exists("SculptKernel"):
+                  label.text = ClassDB.instantiate("SculptKernel").hallo()
+              else:
+                  label.text = "C++ is niet geladen"
+              add_child(label)
+          EOF
+          cat > out/addons/sculptkern/test.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://addons/sculptkern/test.gd" id="1"]
+
+          [node name="Test" type="Control"]
+          script = ExtResource("1")
+          EOF
+      - name: Haal godot-cpp op
+        run: git clone --depth 1 --branch 10.0.0-stable https://github.com/godotengine/godot-cpp
+      - name: Installeer SCons en de Android NDK
+        run: |
+          pip install scons
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.1.13356709" > /dev/null
+      - name: Bouw
+        run: |
+          for soort in template_debug template_release; do
+            scons platform=android arch=arm64 target=$soort api_version=4.7 ndk_version=28.1.13356709 -j4
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sculptkern-android
+          path: out/
